@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -348,6 +349,12 @@ func (self *levelDBStore) Open(name string) (leveldb_parser.FileHandle, int64, e
 	return openLevelDBFile(self.accessor, fi.OSPath(), fi.Size())
 }
 
+func isLiveRefreshTarget(name string) bool {
+	return strings.EqualFold(name, "CURRENT") ||
+		strings.HasPrefix(strings.ToUpper(name), "MANIFEST-") ||
+		strings.HasSuffix(strings.ToLower(name), ".log")
+}
+
 func openLevelDBFile(
 	accessor accessors.FileSystemAccessor,
 	target_path *accessors.OSPath,
@@ -356,6 +363,28 @@ func openLevelDBFile(
 	fd, err := accessor.OpenWithOSPath(target_path)
 	if err != nil {
 		return nil, 0, err
+	}
+
+	// Refresh live byte length only for mutable store files (.log, CURRENT,
+	// MANIFEST-*). Static immutable SSTables (.ldb/.sst) locate their 48-byte
+	// footer at size-48, so preserving the caller's entry size prevents nested
+	// virtual accessors whose LStat reports an outer container size from
+	// shifting the footer offset.
+	if isLiveRefreshTarget(target_path.Basename()) {
+		if st, ok := fd.(interface{ Stat() (os.FileInfo, error) }); ok {
+			if info, err := st.Stat(); err == nil && info.Mode().IsRegular() && info.Size() >= 0 {
+				size = info.Size()
+			}
+		} else if st, ok := fd.(interface {
+			LStat() (accessors.FileInfo, error)
+		}); ok {
+			if info, err := st.LStat(); err == nil && isRegularStoreEntry(info) && info.Size() >= 0 {
+				size = info.Size()
+			}
+		} else if info, err := accessor.LstatWithOSPath(target_path); err == nil &&
+			isRegularStoreEntry(info) && info.Size() >= 0 {
+			size = info.Size()
+		}
 	}
 
 	track_path := target_path.String()
