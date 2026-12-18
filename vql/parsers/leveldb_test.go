@@ -3,14 +3,18 @@ package parsers_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -697,4 +701,307 @@ func TestLevelDBVirtualAccessorSymlinksAndCycle(t *testing.T) {
 	`)
 	require.Empty(t, fifoRows)
 	require.Contains(t, logBuf.String(), "refusing non-regular file")
+}
+
+func snapshotDirDigests(t *testing.T, root string) map[string]string {
+	t.Helper()
+	digests := make(map[string]string)
+	require.NoError(t, filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil || rel == "." {
+			return err
+		}
+		if d.IsDir() {
+			digests[rel] = "dir"
+			return nil
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(data)
+		digests[rel] = hex.EncodeToString(sum[:])
+		return nil
+	}))
+	return digests
+}
+
+func writeTestLevelDBStore(t *testing.T, wal []byte) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "CURRENT"), []byte("MANIFEST-000001\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "MANIFEST-000001"), buildMinimalManifest(2, 3, 10), 0o644))
+	walPath := filepath.Join(dir, "000002.log")
+	require.NoError(t, os.WriteFile(walPath, wal, 0o644))
+	return dir, walPath
+}
+
+func TestLevelDBZeroWriteDirectoryProof(t *testing.T) {
+	storeDir, _ := writeTestLevelDBStore(t, buildLevelDBWALFrame(1, buildLevelDBWriteBatch(1, []testBatchOp{
+		{key: []byte("alpha"), val: []byte("one")},
+		{key: []byte("beta"), val: []byte("two")},
+		{key: []byte("beta"), del: true},
+	})))
+	before := snapshotDirDigests(t, storeDir)
+	var logBuf bytes.Buffer
+	scope := makeReadOnlyTestScope(&logBuf)
+	defer scope.Close()
+	scope.AppendVars(ordereddict.NewDict().Set("StoreDir", storeDir))
+
+	require.Len(t, evalVQLRows(t, scope, `SELECT Key, Value, Status FROM leveldb(file=StoreDir)`), 3, "logs: %s", logBuf.String())
+	require.Len(t, evalVQLRows(t, scope, `SELECT Key FROM leveldb(file=StoreDir, active_only=TRUE)`), 1)
+	require.Len(t, evalVQLRows(t, scope, `SELECT Key FROM leveldb(file=StoreDir, raw=TRUE)`), 3)
+	require.Equal(t, before, snapshotDirDigests(t, storeDir))
+}
+
+type testLiveFileInfo struct {
+	accessors.FileInfo
+	size int64
+	mode os.FileMode
+}
+
+func (fi testLiveFileInfo) Size() int64 { return fi.size }
+func (fi testLiveFileInfo) Mode() os.FileMode {
+	if fi.mode != 0 {
+		return fi.mode
+	}
+	return fi.FileInfo.Mode()
+}
+func (fi testLiveFileInfo) IsLink() bool { return fi.Mode()&os.ModeSymlink != 0 }
+
+type testLStatHandle struct {
+	accessors.ReadSeekCloser
+	info accessors.FileInfo
+}
+
+func (h testLStatHandle) LStat() (accessors.FileInfo, error) { return h.info, nil }
+
+type testLiveAccessor struct {
+	accessors.FileSystemAccessor
+	mu           *sync.Mutex
+	dirSizes     map[string]int64
+	lstatSizes   map[string]int64
+	handleMode   string // "", "no_stat", or "lstat"
+	handleDeltas map[string]int64
+	handleModes  map[string]os.FileMode
+	seenInfos    map[string]accessors.FileInfo
+	openCounts   map[string]int
+	onOpen       func(base string, count int)
+}
+
+func (a *testLiveAccessor) New(scope vfilter.Scope) (accessors.FileSystemAccessor, error) {
+	in, err := a.FileSystemAccessor.New(scope)
+	if err != nil {
+		return nil, err
+	}
+	cp := *a
+	cp.FileSystemAccessor = in
+	return &cp, nil
+}
+
+func (a *testLiveAccessor) ReadDirWithOSPath(p *accessors.OSPath) ([]accessors.FileInfo, error) {
+	entries, err := a.FileSystemAccessor.ReadDirWithOSPath(p)
+	for i, fi := range entries {
+		a.mu.Lock()
+		a.seenInfos[fi.Name()] = fi
+		sz, ok := a.dirSizes[fi.Name()]
+		a.mu.Unlock()
+		if ok {
+			entries[i] = testLiveFileInfo{FileInfo: fi, size: sz}
+		}
+	}
+	return entries, err
+}
+
+func (a *testLiveAccessor) LstatWithOSPath(p *accessors.OSPath) (accessors.FileInfo, error) {
+	fi, err := a.FileSystemAccessor.LstatWithOSPath(p)
+	if err == nil {
+		a.mu.Lock()
+		sz, ok := a.lstatSizes[fi.Name()]
+		a.mu.Unlock()
+		if ok {
+			return testLiveFileInfo{FileInfo: fi, size: sz}, nil
+		}
+	}
+	return fi, err
+}
+
+func (a *testLiveAccessor) OpenWithOSPath(p *accessors.OSPath) (accessors.ReadSeekCloser, error) {
+	base := p.Basename()
+	a.mu.Lock()
+	a.openCounts[base]++
+	cnt, info := a.openCounts[base], a.seenInfos[base]
+	hDelta := a.handleDeltas[base]
+	hMode := a.handleModes[base]
+	a.mu.Unlock()
+	if a.onOpen != nil {
+		a.onOpen(base, cnt)
+	}
+	fd, err := a.FileSystemAccessor.OpenWithOSPath(p)
+	if err != nil || a.handleMode == "" {
+		return fd, err
+	}
+	if a.handleMode == "no_stat" {
+		return struct{ accessors.ReadSeekCloser }{fd}, nil
+	}
+	if info == nil {
+		if info, err = a.FileSystemAccessor.LstatWithOSPath(p); err != nil {
+			_ = fd.Close()
+			return nil, err
+		}
+	}
+	return testLStatHandle{fd, testLiveFileInfo{FileInfo: info, size: info.Size() + hDelta, mode: hMode}}, nil
+}
+
+func makeLiveAccessorScope(t *testing.T, baseName, target string, cfg func(*testLiveAccessor)) (vfilter.Scope, *bytes.Buffer, *testLiveAccessor) {
+	t.Helper()
+	var logBuf bytes.Buffer
+	scope := makeReadOnlyTestScope(&logBuf)
+	t.Cleanup(scope.Close)
+	base, err := accessors.GetAccessor(baseName, scope)
+	require.NoError(t, err)
+	acc := &testLiveAccessor{
+		FileSystemAccessor: base,
+		mu:                 &sync.Mutex{},
+		seenInfos:          make(map[string]accessors.FileInfo),
+		openCounts:         make(map[string]int),
+	}
+	cfg(acc)
+	dm := accessors.GetManager(scope)
+	dm.Register(accessors.DescribeAccessor(acc, accessors.AccessorDescriptor{Name: "live_test"}))
+	scope.AppendVars(ordereddict.NewDict().Set(constants.SCOPE_DEVICE_MANAGER, dm).Set("Target", target))
+	return scope, &logBuf, acc
+}
+
+func TestLevelDBLiveSizeRefresh(t *testing.T) {
+	f1 := buildLevelDBWALFrame(1, buildLevelDBWriteBatch(1, []testBatchOp{
+		{key: []byte("initial"), val: []byte("v1")},
+		{key: []byte("ephemeral"), val: []byte("before_delete")},
+	}))
+	f2 := buildLevelDBWALFrame(1, buildLevelDBWriteBatch(3, []testBatchOp{
+		{key: []byte("appended"), val: []byte("v2_live")},
+		{key: []byte("ephemeral"), del: true},
+	}))
+
+	t.Run("LiveAppendAndSingleFileRefresh", func(t *testing.T) {
+		storeDir, walPath := writeTestLevelDBStore(t, f1)
+		scope, logBuf, acc := makeLiveAccessorScope(t, "file", storeDir, func(a *testLiveAccessor) {
+			a.dirSizes = map[string]int64{"000002.log": int64(len(f1))}
+			a.lstatSizes = map[string]int64{"000002.log": int64(len(f1))}
+			a.onOpen = func(base string, cnt int) {
+				if base == "000002.log" && cnt == 1 {
+					if wf, err := os.OpenFile(walPath, os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
+						_, _ = wf.Write(f2)
+						_ = wf.Close()
+					}
+				}
+			}
+		})
+		scope.AppendVars(ordereddict.NewDict().Set("WalPath", walPath))
+		rows := evalVQLRows(t, scope, `SELECT Key, Value, Type, Status, Sequence FROM leveldb(file=Target, accessor="live_test") ORDER BY Sequence`)
+		require.Len(t, rows, 4, "logs: %s", logBuf.String())
+		byKey := make(map[string][]string)
+		for _, r := range rows {
+			k, _ := r.GetString("Key")
+			v, _ := r.GetString("Value")
+			ty, _ := r.GetString("Type")
+			st, _ := r.GetString("Status")
+			byKey[k] = append(byKey[k], fmt.Sprintf("%s:%s:%s", ty, v, st))
+		}
+		require.Equal(t, []string{"Value:v1:Live"}, byKey["initial"])
+		require.Equal(t, []string{"Value:v2_live:Live"}, byKey["appended"])
+		require.Equal(t, []string{"Value:before_delete:Deleted", "Deletion::Deleted"}, byKey["ephemeral"])
+
+		acc.mu.Lock()
+		acc.lstatSizes["000002.log"] = 0
+		acc.mu.Unlock()
+		require.Len(t, evalVQLRows(t, scope, `SELECT Key FROM leveldb(file=WalPath, accessor="live_test")`), 4)
+	})
+
+	t.Run("NonStatHandleAndPass2Shrink", func(t *testing.T) {
+		full := append(append([]byte(nil), f1...), f2...)
+		storeDir, walPath := writeTestLevelDBStore(t, full)
+		scope, logBuf, _ := makeLiveAccessorScope(t, "file", storeDir, func(a *testLiveAccessor) {
+			a.handleMode = "no_stat"
+			a.dirSizes = map[string]int64{"000002.log": int64(len(f1))}
+		})
+		require.Len(t, evalVQLRows(t, scope, `SELECT Key FROM leveldb(file=Target, accessor="live_test")`), 4, "logs: %s", logBuf.String())
+
+		shrinkScope, shrinkLog, _ := makeLiveAccessorScope(t, "file", storeDir, func(a *testLiveAccessor) {
+			a.dirSizes = map[string]int64{"000002.log": int64(len(full))}
+			a.onOpen = func(base string, cnt int) {
+				if base == "000002.log" && cnt == 2 {
+					_ = os.WriteFile(walPath, f1, 0o644)
+				}
+			}
+		})
+		rows := evalVQLRows(t, shrinkScope, `SELECT Key, Status FROM leveldb(file=Target, accessor="live_test")`)
+		require.Len(t, rows, 2)
+		st, _ := rows[0].GetString("Status")
+		require.Equal(t, "Indeterminate", st)
+		require.Contains(t, shrinkLog.String(), "ACTIVE_FILE_MODIFIED_DURING_SCAN")
+	})
+}
+
+func TestLevelDBStaticSSTableAndTornFinalWAL(t *testing.T) {
+	zipAbs, err := filepath.Abs(filepath.Join("..", "..", "artifacts", "testdata", "files", "Session Storage.zip"))
+	require.NoError(t, err)
+	zipSpec := fmt.Sprintf(`{"DelegateAccessor":"file","DelegatePath":%q,"Path":"/Session Storage"}`, zipAbs)
+	scope, logBuf, acc := makeLiveAccessorScope(t, "zip", zipSpec, func(a *testLiveAccessor) {
+		a.handleMode = "lstat"
+		a.dirSizes = map[string]int64{"000007.log": 0}
+		a.handleDeltas = map[string]int64{"000005.ldb": 4096, "000008.ldb": 4096}
+		a.handleModes = make(map[string]os.FileMode)
+	})
+	require.Len(t, evalVQLRows(t, scope, `SELECT Key FROM leveldb(file=Target, accessor="live_test")`), 865, "logs: %s", logBuf.String())
+	require.NotContains(t, logBuf.String(), "ERROR:leveldb:")
+
+	acc.mu.Lock()
+	acc.handleModes["000007.log"] = os.ModeSymlink | 0o777
+	acc.mu.Unlock()
+	nonRegRows := evalVQLRows(t, scope, `SELECT Key FROM leveldb(file=Target, accessor="live_test")`)
+	require.NotEmpty(t, nonRegRows)
+	require.Less(t, len(nonRegRows), 865)
+
+	f1 := buildLevelDBWALFrame(1, buildLevelDBWriteBatch(1, []testBatchOp{
+		{key: []byte("initial"), val: []byte("v1")},
+		{key: []byte("ephemeral"), val: []byte("before_delete")},
+	}))
+	f2 := buildLevelDBWALFrame(1, buildLevelDBWriteBatch(3, []testBatchOp{{key: []byte("tail"), val: []byte("in_flight_payload")}}))
+	fragTail := buildLevelDBWALFrame(2, buildLevelDBWriteBatch(5, []testBatchOp{{key: []byte("frag"), val: []byte("data")}}))
+	storeDir, walPath := writeTestLevelDBStore(t, f1)
+	var tornLog bytes.Buffer
+	tornScope := makeReadOnlyTestScope(&tornLog)
+	defer tornScope.Close()
+	tornScope.AppendVars(ordereddict.NewDict().Set("StoreDir", storeDir))
+	for _, tc := range []struct {
+		name string
+		tail []byte
+	}{
+		{"TruncatedHeader3Bytes", f2[:3]},
+		{"TruncatedShortPayload", f2[:14]},
+		{"TruncatedMidPayload", f2[:len(f2)-5]},
+		{"UnterminatedFirstFragment", fragTail},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tornLog.Reset()
+			require.NoError(t, os.WriteFile(walPath, append(append([]byte(nil), f1...), tc.tail...), 0o644))
+			rows := evalVQLRows(t, tornScope, `SELECT Key, Value, CRCValid FROM leveldb(file=StoreDir)`)
+			require.NotContains(t, tornLog.String(), "ERROR:leveldb:")
+			require.NotContains(t, tornLog.String(), "FILE_PARSE_ERROR")
+			got := make(map[string]string)
+			for _, r := range rows {
+				if v, _ := r.Get("CRCValid"); v != nil && v.(bool) {
+					k, _ := r.GetString("Key")
+					val, _ := r.GetString("Value")
+					got[k] = val
+				}
+			}
+			require.Equal(t, "v1", got["initial"])
+			require.Equal(t, "before_delete", got["ephemeral"])
+		})
+	}
 }
