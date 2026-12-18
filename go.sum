@@ -111,8 +111,6 @@ github.com/Velocidex/go-fat v0.0.0-20260301005230-08fb790838a9 h1:Lc/fU68mtM09XP
 github.com/Velocidex/go-fat v0.0.0-20260301005230-08fb790838a9/go.mod h1:eIgJ3KnRtnoO6lXOfZBina/KGAoyUBFUYjy+iZGVvkc=
 github.com/Velocidex/go-journalctl v0.0.0-20261211072219-3862548fc487 h1:YiEv0iHcKiNXeAsp0vMYgCpcO1a9o+h7dA71P2bR2G4=
 github.com/Velocidex/go-journalctl v0.0.0-20261211072219-3862548fc487/go.mod h1:rlnsxeW5SJE/T9/6+TgxH5xFADkqizR02QIGFVJQsT4=
-github.com/Velocidex/go-leveldb v0.0.0-20261216015123-436151d8b59e h1:rY/RiDEMwgpIHqygqVbVLD7eSKrtBq9dpHnTiO5vNc0=
-github.com/Velocidex/go-leveldb v0.0.0-20261216015123-436151d8b59e/go.mod h1:G7khZdvPmFnYP3h0N/DqfZQCyR+QK8cnSkY9Ex6AidI=
 github.com/Velocidex/go-macos-unifiedlogs v0.0.0-20261014164346-8dc42d82b713 h1:PHiA6mwixdSbCFU4YpuI9ED4KIemqOSUPVhYpo7Z5Ko=
 github.com/Velocidex/go-macos-unifiedlogs v0.0.0-20261014164346-8dc42d82b713/go.mod h1:ik3pHp3RKTHdCmfe8i8EsNs5XXmLX3wREqyGPYN01w8=
 github.com/Velocidex/go-magic v0.0.0-20260915105357-ee314c304181 h1:qwzdWT3jrG19NFsrOJprcwHeZ030PkRGVx5RznzuWog=
@@ -153,6 +151,8 @@ github.com/Velocidex/zip v0.0.0-20251027040802-582e676739bd h1:l92KJwgIHiEVKTLgC
 github.com/Velocidex/zip v0.0.0-20251027040802-582e676739bd/go.mod h1:1p8CU2cp64BG4334sKzhuyH/vm3k1OXEdeBCwYTssAs=
 github.com/VirusTotal/gyp v0.9.1-0.20231202132633-bb35dbf177a6 h1:GmGcpAb8o8VL5tZS+TSZL2V/jbBVVdsx4SFyG+S/7nY=
 github.com/VirusTotal/gyp v0.9.1-0.20231202132633-bb35dbf177a6/go.mod h1:nmcW15dQ1657PmMcG9X/EZmp6rTQsyo9g8r6Cz1/AHc=
+github.com/Ziqi/go-leveldb v0.0.0-20261218040542-f0d2b456e4d5 h1:wYHEEiukVSH1eF1ipzVTGhZQ1ebIYX86pU3kpBqE9+I=
+github.com/Ziqi/go-leveldb v0.0.0-20261218040542-f0d2b456e4d5/go.mod h1:G7khZdvPmFnYP3h0N/DqfZQCyR+QK8cnSkY9Ex6AidI=
 github.com/alecthomas/assert v0.0.0-20170929043011-405dbfeb8e38/go.mod h1:r7bzyVFMNntcxPZXK3/+KdruV1H5KSlyVY0gc+NgInI=
 github.com/alecthomas/assert v1.0.0 h1:3XmGh/PSuLzDbK3W2gUbRXwgW5lqPkuqvRgeQ30FI5o=
 github.com/alecthomas/assert v1.0.0/go.mod h1:va/d2JC+M7F6s+80kl/R3G7FUiW6JzUO+hPhLyJ36ZY=

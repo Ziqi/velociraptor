@@ -1,0 +1,155 @@
+name: Generic.Applications.Chrome.IndexedDB
+description: |
+  Enumerates read-only Chromium IndexedDB (`idb_cmp1`) LevelDB stores
+  from Chrome, Brave, Edge, and Chromium profiles.
+
+  Each origin stores its IndexedDB tables in a `*.indexeddb.leveldb`
+  directory using Chromium's custom `idb_cmp1` comparator. This
+  artifact reads each store in place without modifying the directory
+  or acquiring a lock, decodes binary `idb_cmp1` keys via
+  `parse_idb_key()`, and maps database and object store IDs to their
+  recorded names when available.
+
+  Enable `IncludeHistorical` to recover deleted, superseded, and
+  orphaned records in addition to active entries. Enable
+  `IncludeMetadata` to emit global and database metadata records
+  alongside object store and index rows.
+
+type: CLIENT
+
+parameters:
+- name: IndexedDBGlobs
+  type: csv
+  default: |
+    Glob
+    C:/Users/*/AppData/Local/Google/Chrome/User Data/*/IndexedDB/*.indexeddb.leveldb
+    C:/Users/*/AppData/Local/BraveSoftware/Brave*/User Data/*/IndexedDB/*.indexeddb.leveldb
+    C:/Users/*/AppData/Local/Microsoft/Edge/User Data/*/IndexedDB/*.indexeddb.leveldb
+    C:/Users/*/AppData/Local/Chromium/User Data/*/IndexedDB/*.indexeddb.leveldb
+    /home/*/.config/google-chrome/*/IndexedDB/*.indexeddb.leveldb
+    /home/*/.config/chromium/*/IndexedDB/*.indexeddb.leveldb
+    /home/*/.config/BraveSoftware/Brave-Browser/*/IndexedDB/*.indexeddb.leveldb
+    /Users/*/Library/Application Support/Google/Chrome/*/IndexedDB/*.indexeddb.leveldb
+    /Users/*/Library/Application Support/BraveSoftware/Brave*/*/IndexedDB/*.indexeddb.leveldb
+    /Users/*/Library/Application Support/Microsoft Edge/*/IndexedDB/*.indexeddb.leveldb
+    /Users/*/Library/Application Support/Chromium/*/IndexedDB/*.indexeddb.leveldb
+
+- name: Accessor
+  description: The accessor to use when reading IndexedDB directories.
+- name: IncludeHistorical
+  type: bool
+  description: Recover deleted, superseded, and orphaned records in addition to active entries.
+- name: IncludeMetadata
+  type: bool
+  description: Include GlobalMetadata and DatabaseMetadata records in the output.
+- name: MaxRecords
+  type: int
+  default: 200000
+  description: Maximum LevelDB records emitted per IndexedDB directory (0 means unlimited).
+- name: AlsoUpload
+  type: bool
+  description: If selected, upload the IndexedDB LevelDB directory files.
+
+sources:
+- precondition:
+    SELECT * FROM info()
+    WHERE version(plugin="leveldb") >= 2
+      AND version(function="parse_idb_key") >= 1
+
+  query: |
+    LET hits = SELECT OSPath,
+           array(_={
+             SELECT Key,
+                    KeyHex,
+                    Value,
+                    ValueHex,
+                    Status,
+                    Type,
+                    Sequence,
+                    File,
+                    Offset,
+                    BatchIndex,
+                    parse_idb_key(key=Key) AS IDB
+             FROM leveldb(
+               file=OSPath,
+               accessor=Accessor,
+               active_only=if(condition=IncludeHistorical, then=FALSE, else=TRUE),
+               max_records=MaxRecords)
+           }) AS All
+    FROM glob(globs=IndexedDBGlobs.Glob, accessor=Accessor)
+    WHERE IsDir
+
+    LET DecodeSmallLEInt(Raw) = if(
+      condition=len(list=Raw) = 1,
+      then=int(int="0x" + encode(string=Raw, type="hex")),
+      else=NULL)
+
+    LET DBNameMap(All) = to_dict(item={
+      SELECT str(str=DecodeSmallLEInt(Raw=Value)) AS _key,
+             dict(Origin=IDB.Origin, DatabaseName=IDB.DatabaseName) AS _value
+      FROM All
+      WHERE Type = "Value"
+        AND IDB.Kind = "GlobalMetadata"
+        AND IDB.SubType = "DatabaseName"
+        AND DecodeSmallLEInt(Raw=Value) != NULL
+    })
+
+    LET StoreNameMap(All) = to_dict(item={
+      SELECT format(format="%d:%d", args=[IDB.DatabaseID, DecodeSmallLEInt(Raw=Value)]) AS _key,
+             IDB.ObjectStoreName AS _value
+      FROM All
+      WHERE Type = "Value"
+        AND IDB.Kind = "DatabaseMetadata"
+        AND IDB.SubType = "ObjectStoreName"
+        AND DecodeSmallLEInt(Raw=Value) != NULL
+    })
+
+    SELECT * FROM foreach(row={
+      SELECT OSPath,
+             All,
+             DBNameMap(All=All) AS DBNames,
+             StoreNameMap(All=All) AS StoreNames,
+             if(condition=AlsoUpload, then={
+               SELECT upload(file=OSPath, accessor=Accessor) AS Upload
+               FROM glob(globs="*", root=OSPath, accessor=Accessor)
+             }) AS Upload
+      FROM hits
+      WHERE log(message="Processing %v", args=OSPath)
+    }, query={
+      SELECT OSPath,
+             Status,
+             Type,
+             IDB.Kind AS Kind,
+             IDB.SubType AS SubType,
+             IDB.DatabaseID AS DatabaseID,
+             if(
+               condition=IDB.Origin,
+               then=IDB.Origin,
+               else=get(item=DBNames, field=str(str=IDB.DatabaseID)).Origin) AS Origin,
+             if(
+               condition=IDB.DatabaseName,
+               then=IDB.DatabaseName,
+               else=get(item=DBNames, field=str(str=IDB.DatabaseID)).DatabaseName) AS DatabaseName,
+             IDB.ObjectStoreID AS ObjectStoreID,
+             if(
+               condition=IDB.ObjectStoreName,
+               then=IDB.ObjectStoreName,
+               else=get(
+                 item=StoreNames,
+                 field=format(format="%d:%d", args=[IDB.DatabaseID, IDB.ObjectStoreID]))) AS ObjectStoreName,
+             IDB.IndexID AS IndexID,
+             IDB.IndexName AS IndexName,
+             IDB.UserKeyType AS KeyType,
+             IDB.PrimaryKey AS PrimaryKey,
+             IDB.UserKey AS UserKey,
+             IDB.SequenceNumber AS IDBSequence,
+             Value,
+             ValueHex,
+             Sequence,
+             File,
+             Offset,
+             BatchIndex
+      FROM All
+      WHERE IDB
+        AND (IncludeMetadata OR IDB.Kind IN ("ObjectStoreData", "IndexData", "BlobEntry", "ExistsEntry"))
+    })

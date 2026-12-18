@@ -418,3 +418,5 @@ replace github.com/alecthomas/chroma => github.com/Velocidex/chroma v0.6.8-0.202
 replace github.com/go-errors/errors => github.com/Velocidex/errors v0.0.0-20221019164655-9ace6bf61e26
 
 //replace github.com/bradleyjkemp/sigma-go => ../sigma-go
+
+replace github.com/Velocidex/go-leveldb => github.com/Ziqi/go-leveldb v0.0.0-20261218040542-f0d2b456e4d5
