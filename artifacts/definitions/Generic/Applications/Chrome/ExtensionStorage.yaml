@@ -1,0 +1,273 @@
+name: Generic.Applications.Chrome.ExtensionStorage
+description: |
+  Extracts key-value extension storage records from Chromium-based
+  browsers (Chrome, Brave, Edge, Vivaldi, Opera, and Chromium).
+
+  Chromium persists data written through the `chrome.storage.local`,
+  `chrome.storage.sync`, and `chrome.storage.managed` APIs inside
+  per-extension LevelDB directories (`Local Extension Settings/<ID>`,
+  `Sync Extension Settings/<ID>`, and `Managed Extension Settings/<ID>`).
+  Each record stores a UTF-8 property key and a JSON-serialized UTF-8
+  value. Extension metadata is correlated from installed
+  `Extensions/<ID>/<Version>/manifest.json` files (including localized
+  `_locales` message bundles) and profile `Preferences` or
+  `Secure Preferences` entries (including unpacked extensions).
+
+  This artifact reads the LevelDB store in place without modifying the
+  directory or acquiring a lock. Enable `IncludeHistorical` to recover
+  deleted, superseded, and orphaned records in addition to active
+  values.
+
+reference:
+  - https://chromium.googlesource.com/chromium/src/+/HEAD/extensions/browser/value_store/leveldb_value_store.cc
+  - https://developer.chrome.com/docs/extensions/reference/api/storage
+
+type: CLIENT
+
+parameters:
+- name: ExtensionStorageGlobs
+  type: csv
+  default: |
+    Glob
+    "C:/Users/*/AppData/Local/Google/Chrome/User Data/*/{Local,Sync,Managed} Extension Settings/*"
+    "C:/Users/*/AppData/Local/BraveSoftware/Brave*/User Data/*/{Local,Sync,Managed} Extension Settings/*"
+    "C:/Users/*/AppData/Local/Microsoft/Edge/User Data/*/{Local,Sync,Managed} Extension Settings/*"
+    "C:/Users/*/AppData/Local/Chromium/User Data/*/{Local,Sync,Managed} Extension Settings/*"
+    "C:/Users/*/AppData/Local/Vivaldi/User Data/*/{Local,Sync,Managed} Extension Settings/*"
+    "C:/Users/*/AppData/Roaming/Opera Software/Opera Stable/{Local,Sync,Managed} Extension Settings/*"
+    "/home/*/.config/google-chrome/*/{Local,Sync,Managed} Extension Settings/*"
+    "/home/*/.config/chromium/*/{Local,Sync,Managed} Extension Settings/*"
+    "/home/*/.config/BraveSoftware/Brave-Browser/*/{Local,Sync,Managed} Extension Settings/*"
+    "/home/*/.config/microsoft-edge/*/{Local,Sync,Managed} Extension Settings/*"
+    "/home/*/.config/vivaldi/*/{Local,Sync,Managed} Extension Settings/*"
+    "/Users/*/Library/Application Support/Google/Chrome/*/{Local,Sync,Managed} Extension Settings/*"
+    "/Users/*/Library/Application Support/BraveSoftware/Brave*/*/{Local,Sync,Managed} Extension Settings/*"
+    "/Users/*/Library/Application Support/Microsoft Edge/*/{Local,Sync,Managed} Extension Settings/*"
+    "/Users/*/Library/Application Support/Chromium/*/{Local,Sync,Managed} Extension Settings/*"
+    "/Users/*/Library/Application Support/Vivaldi/*/{Local,Sync,Managed} Extension Settings/*"
+
+- name: Accessor
+  description: The accessor to use when reading extension storage directories.
+- name: IncludeHistorical
+  type: bool
+  description: Recover deleted, superseded, and orphaned records in addition to active entries.
+- name: ExtensionIDRegex
+  type: regex
+  default: .
+  description: Filter extracted rows by 32-character extension identifier.
+- name: ExtensionNameRegex
+  type: regex
+  default: .
+  description: Filter extracted rows by resolved extension name.
+- name: KeyRegex
+  type: regex
+  default: .
+  description: Filter extracted rows by extension storage property key.
+- name: MaxRecords
+  type: int
+  default: 200000
+  description: Maximum LevelDB records scanned per extension storage directory (0 means unlimited).
+- name: AlsoUpload
+  type: bool
+  description: If selected, upload the extension storage LevelDB directory files.
+
+sources:
+- precondition:
+    SELECT * FROM info() WHERE version(plugin="leveldb") >= 2
+
+  query: |
+    LET Coalesce(A, B) = if(condition=A, then=A, else=B)
+
+    LET ReadOptionalJSON(Target) = get(
+      item=array(_={
+        SELECT parse_json(data=read_file(filename=OSPath, accessor=Accessor)) AS Data
+        FROM stat(filename=Target, accessor=Accessor)
+        WHERE NOT IsDir
+      }),
+      member="0.Data")
+
+    LET JoinChildPath(Base, Child) = if(
+      condition=format(format="%T", args=[Base]) =~ "OSPath",
+      then=Base + Child,
+      else=Base + "/" + Child)
+
+    -- LeveldbValueStore serializes each property as a standalone JSON value
+    -- (scalars, arrays, or objects). Wrapping in "[" + Raw + "]" decodes all
+    -- JSON types including falsy false, 0, "", and null without Go changes.
+    LET DecodeJSONCell(Arr, Raw) = if(
+      condition=len(list=Arr) = 1,
+      then=get(item=Arr, member="0"),
+      else=Raw)
+
+    LET DecodeStoreValue(RecType, Raw) = if(
+      condition=RecType = "Value",
+      then=if(
+        condition=Raw = "",
+        then="",
+        else=DecodeJSONCell(
+          Arr=parse_json_array(data="[" + Raw + "]"),
+          Raw=Raw)),
+      else=Null)
+
+    LET ResolveLocaleName(RawName, MsgKey, LocaleData) = if(
+      condition=RawName AND LocaleData AND RawName =~ "^__MSG_.+__$",
+      then=Coalesce(
+        A=get(item=LocaleData, member=MsgKey + ".message"),
+        B=Coalesce(
+          A=get(item=LocaleData, member=lowcase(string=MsgKey) + ".message"),
+          B=RawName)),
+      else=Coalesce(A=RawName, B=""))
+
+    LET BuildExtDir(ProfileDir, ExtID, PrefPath) = Coalesce(
+      A=get(
+        item=array(_={
+          SELECT OSPath.Dirname AS Dir
+          FROM glob(
+            globs="Extensions/" + ExtID + "/*/manifest.json",
+            root=ProfileDir,
+            accessor=Accessor)
+          ORDER BY Dir DESC
+          LIMIT 1
+        }),
+        member="0.Dir"),
+      B=if(
+        condition=PrefPath,
+        then=if(
+          condition=PrefPath =~ "^([A-Za-z]:[/\\\\]|/([^/\\\\]|$))",
+          then=regex_replace(source=PrefPath, re="[/\\\\]+$", replace=""),
+          else=ProfileDir + "Extensions" + PrefPath),
+        else=Null))
+
+    LET ExtPrefStage(ExtID, Prefs, SecurePrefs) = SELECT
+      Coalesce(
+        A=get(item=SecurePrefs, member="extensions.settings." + ExtID),
+        B=get(item=Prefs, member="extensions.settings." + ExtID)) AS PrefEntry
+    FROM scope()
+
+    LET ExtDirStage(ProfileDir, ExtID, Prefs, SecurePrefs) = SELECT PrefEntry,
+           BuildExtDir(
+             ProfileDir=ProfileDir,
+             ExtID=ExtID,
+             PrefPath=PrefEntry.path) AS ExtDir
+    FROM ExtPrefStage(ExtID=ExtID, Prefs=Prefs, SecurePrefs=SecurePrefs)
+
+    LET ExtManifestStage(ProfileDir, ExtID, Prefs, SecurePrefs) = SELECT PrefEntry,
+           ExtDir,
+           Coalesce(
+             A=if(condition=ExtDir,
+                  then=ReadOptionalJSON(
+                    Target=JoinChildPath(Base=ExtDir, Child="manifest.json")),
+                  else=Null),
+             B=PrefEntry.manifest) AS Manifest
+    FROM ExtDirStage(
+      ProfileDir=ProfileDir,
+      ExtID=ExtID,
+      Prefs=Prefs,
+      SecurePrefs=SecurePrefs)
+
+    LET LoadExtMeta(ProfileDir, ExtID, Prefs, SecurePrefs) = SELECT
+      ResolveLocaleName(
+        RawName=Manifest.name,
+        MsgKey=regex_replace(
+          source=Coalesce(A=Manifest.name, B=""),
+          re="^__MSG_(.+)__$",
+          replace="$1"),
+        LocaleData=if(
+          condition=ExtDir AND Manifest.default_locale AND
+                    Coalesce(A=Manifest.name, B="") =~ "^__MSG_.+__$",
+          then=ReadOptionalJSON(
+            Target=JoinChildPath(
+              Base=JoinChildPath(
+                Base=JoinChildPath(Base=ExtDir, Child="_locales"),
+                Child=Manifest.default_locale),
+              Child="messages.json")),
+          else=Null)) AS ExtensionName,
+      Coalesce(A=Manifest.version, B="") AS Version,
+      PrefEntry.location AS InstallLocation,
+      Manifest.permissions AS Permissions,
+      Manifest.host_permissions AS HostPermissions
+    FROM ExtManifestStage(
+      ProfileDir=ProfileDir,
+      ExtID=ExtID,
+      Prefs=Prefs,
+      SecurePrefs=SecurePrefs)
+
+    LET DumpExtStore(OSPath, StorageArea, ExtensionID, Meta) = SELECT OSPath,
+           StorageArea,
+           ExtensionID,
+           Meta.ExtensionName AS ExtensionName,
+           Meta.Version AS Version,
+           Meta.InstallLocation AS InstallLocation,
+           Meta.Permissions AS Permissions,
+           Meta.HostPermissions AS HostPermissions,
+           Status,
+           Type,
+           Key,
+           DecodeStoreValue(RecType=Type, Raw=Value) AS Value,
+           Sequence,
+           File,
+           Offset
+    FROM leveldb(
+      file=OSPath,
+      accessor=Accessor,
+      active_only=if(condition=IncludeHistorical, then=FALSE, else=TRUE),
+      max_records=MaxRecords)
+    WHERE (IncludeHistorical OR Type = "Value")
+      AND (KeyRegex = "." OR Key =~ KeyRegex)
+
+    LET StoreHits <= SELECT OSPath,
+           OSPath.Basename AS ExtensionID,
+           regex_replace(
+             source=OSPath.Dirname.Basename,
+             re=" Extension Settings$",
+             replace="") AS StorageArea,
+           OSPath.Dirname.Dirname AS ProfileDir,
+           format(format="%v", args=[OSPath.Dirname.Dirname]) AS ProfileKey
+    FROM glob(globs=ExtensionStorageGlobs.Glob, accessor=Accessor)
+    WHERE IsDir
+      AND (ExtensionIDRegex = "." OR OSPath.Basename =~ ExtensionIDRegex)
+
+    LET Profiles = SELECT ProfileDir, ProfileKey AS TargetProfileKey
+    FROM StoreHits
+    GROUP BY TargetProfileKey
+
+    SELECT * FROM foreach(
+      row={
+        SELECT ProfileDir,
+               TargetProfileKey,
+               ReadOptionalJSON(Target=ProfileDir + "Preferences") AS Prefs,
+               ReadOptionalJSON(Target=ProfileDir + "Secure Preferences") AS SecurePrefs
+        FROM Profiles
+      },
+      query={
+        SELECT * FROM foreach(
+          row={
+            SELECT OSPath,
+                   StorageArea,
+                   ExtensionID,
+                   get(item=array(_={
+                     SELECT * FROM LoadExtMeta(
+                       ProfileDir=ProfileDir,
+                       ExtID=ExtensionID,
+                       Prefs=Prefs,
+                       SecurePrefs=SecurePrefs)
+                   }), member="0") AS Meta,
+                   if(condition=AlsoUpload, then={
+                     SELECT upload(file=OSPath, accessor=Accessor) AS Upload
+                     FROM glob(globs="*", root=OSPath, accessor=Accessor)
+                     WHERE NOT IsDir
+                   }) AS Upload
+            FROM StoreHits
+            WHERE ProfileKey = TargetProfileKey
+              AND log(message="Processing %v", args=OSPath)
+          },
+          query={
+            SELECT *
+            FROM DumpExtStore(
+              OSPath=OSPath,
+              StorageArea=StorageArea,
+              ExtensionID=ExtensionID,
+              Meta=Meta)
+            WHERE (ExtensionNameRegex = "." OR ExtensionName =~ ExtensionNameRegex)
+          })
+      })

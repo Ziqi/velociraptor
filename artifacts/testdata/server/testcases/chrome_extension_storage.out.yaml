@@ -1,0 +1,265 @@
+Query: LET X <= format(format=RemappingTemplate, args=[srcDir + '/artifacts/testdata/files/ExtensionStorage.zip'])
+Output: []
+
+Query: LET _ <= remap(config=X, clear=TRUE)
+Output: []
+
+Query: SELECT OSPath, StorageArea, ExtensionID, ExtensionName, Version, InstallLocation, Permissions, HostPermissions, Status, Type, Key, Value, Sequence FROM Artifact.Generic.Applications.Chrome.ExtensionStorage(Accessor="ntfs") ORDER BY Key
+Output: [
+ {
+  "OSPath": "C:\\Users\\Admin\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Local Extension Settings\\aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "StorageArea": "Local",
+  "ExtensionID": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "ExtensionName": "Page Annotator",
+  "Version": "1.4.0",
+  "InstallLocation": 1,
+  "Permissions": [
+   "storage",
+   "tabs"
+  ],
+  "HostPermissions": [
+   "https://docs.example.com/*"
+  ],
+  "Status": "Live",
+  "Type": "Value",
+  "Key": "api_url",
+  "Value": "https://api.example.com/v1",
+  "Sequence": 1
+ },
+ {
+  "OSPath": "C:\\Users\\Admin\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Local Extension Settings\\aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "StorageArea": "Local",
+  "ExtensionID": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "ExtensionName": "Page Annotator",
+  "Version": "1.4.0",
+  "InstallLocation": 1,
+  "Permissions": [
+   "storage",
+   "tabs"
+  ],
+  "HostPermissions": [
+   "https://docs.example.com/*"
+  ],
+  "Status": "Live",
+  "Type": "Value",
+  "Key": "auto_sync",
+  "Value": false,
+  "Sequence": 2
+ },
+ {
+  "OSPath": "C:\\Users\\Admin\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Local Extension Settings\\aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "StorageArea": "Local",
+  "ExtensionID": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "ExtensionName": "Page Annotator",
+  "Version": "1.4.0",
+  "InstallLocation": 1,
+  "Permissions": [
+   "storage",
+   "tabs"
+  ],
+  "HostPermissions": [
+   "https://docs.example.com/*"
+  ],
+  "Status": "Live",
+  "Type": "Value",
+  "Key": "badge_count",
+  "Value": 0,
+  "Sequence": 3
+ },
+ {
+  "OSPath": "C:\\Users\\Admin\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Managed Extension Settings\\cccccccccccccccccccccccccccccccc",
+  "StorageArea": "Managed",
+  "ExtensionID": "cccccccccccccccccccccccccccccccc",
+  "ExtensionName": "",
+  "Version": "",
+  "InstallLocation": null,
+  "Permissions": null,
+  "HostPermissions": null,
+  "Status": "Live",
+  "Type": "Value",
+  "Key": "enforce_tls",
+  "Value": true,
+  "Sequence": 1
+ },
+ {
+  "OSPath": "C:\\Users\\Admin\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Local Extension Settings\\aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "StorageArea": "Local",
+  "ExtensionID": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "ExtensionName": "Page Annotator",
+  "Version": "1.4.0",
+  "InstallLocation": 1,
+  "Permissions": [
+   "storage",
+   "tabs"
+  ],
+  "HostPermissions": [
+   "https://docs.example.com/*"
+  ],
+  "Status": "Live",
+  "Type": "Value",
+  "Key": "profile",
+  "Value": {
+   "plan": "team",
+   "seats": 5
+  },
+  "Sequence": 4
+ },
+ {
+  "OSPath": "C:\\Users\\Admin\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Sync Extension Settings\\bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "StorageArea": "Sync",
+  "ExtensionID": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "ExtensionName": "Dev Relay Helper",
+  "Version": "0.9.2",
+  "InstallLocation": 4,
+  "Permissions": [
+   "storage",
+   "cookies"
+  ],
+  "HostPermissions": [
+   "\u003call_urls\u003e"
+  ],
+  "Status": "Live",
+  "Type": "Value",
+  "Key": "relay_hosts",
+  "Value": [
+   "https://relay.example.net",
+   "https://backup.example.net"
+  ],
+  "Sequence": 1
+ },
+ {
+  "OSPath": "C:\\Users\\Admin\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Local Extension Settings\\aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "StorageArea": "Local",
+  "ExtensionID": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "ExtensionName": "Page Annotator",
+  "Version": "1.4.0",
+  "InstallLocation": 1,
+  "Permissions": [
+   "storage",
+   "tabs"
+  ],
+  "HostPermissions": [
+   "https://docs.example.com/*"
+  ],
+  "Status": "Live",
+  "Type": "Value",
+  "Key": "session_token",
+  "Value": "tok_rotated_2",
+  "Sequence": 7
+ },
+ {
+  "OSPath": "C:\\Users\\Admin\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Sync Extension Settings\\bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "StorageArea": "Sync",
+  "ExtensionID": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "ExtensionName": "Dev Relay Helper",
+  "Version": "0.9.2",
+  "InstallLocation": 4,
+  "Permissions": [
+   "storage",
+   "cookies"
+  ],
+  "HostPermissions": [
+   "\u003call_urls\u003e"
+  ],
+  "Status": "Live",
+  "Type": "Value",
+  "Key": "timeout_ms",
+  "Value": 1500,
+  "Sequence": 2
+ }
+]
+
+Query: SELECT StorageArea, ExtensionName, Status, Type, Key, Value, Sequence FROM Artifact.Generic.Applications.Chrome.ExtensionStorage( Accessor="ntfs", ExtensionIDRegex="^aaaa", IncludeHistorical=TRUE) ORDER BY Sequence
+Output: [
+ {
+  "StorageArea": "Local",
+  "ExtensionName": "Page Annotator",
+  "Status": "Live",
+  "Type": "Value",
+  "Key": "api_url",
+  "Value": "https://api.example.com/v1",
+  "Sequence": 1
+ },
+ {
+  "StorageArea": "Local",
+  "ExtensionName": "Page Annotator",
+  "Status": "Live",
+  "Type": "Value",
+  "Key": "auto_sync",
+  "Value": false,
+  "Sequence": 2
+ },
+ {
+  "StorageArea": "Local",
+  "ExtensionName": "Page Annotator",
+  "Status": "Live",
+  "Type": "Value",
+  "Key": "badge_count",
+  "Value": 0,
+  "Sequence": 3
+ },
+ {
+  "StorageArea": "Local",
+  "ExtensionName": "Page Annotator",
+  "Status": "Live",
+  "Type": "Value",
+  "Key": "profile",
+  "Value": {
+   "plan": "team",
+   "seats": 5
+  },
+  "Sequence": 4
+ },
+ {
+  "StorageArea": "Local",
+  "ExtensionName": "Page Annotator",
+  "Status": "Superseded",
+  "Type": "Value",
+  "Key": "session_token",
+  "Value": "tok_initial_1",
+  "Sequence": 5
+ },
+ {
+  "StorageArea": "Local",
+  "ExtensionName": "Page Annotator",
+  "Status": "Deleted",
+  "Type": "Value",
+  "Key": "temp_draft",
+  "Value": "draft_body",
+  "Sequence": 6
+ },
+ {
+  "StorageArea": "Local",
+  "ExtensionName": "Page Annotator",
+  "Status": "Live",
+  "Type": "Value",
+  "Key": "session_token",
+  "Value": "tok_rotated_2",
+  "Sequence": 7
+ },
+ {
+  "StorageArea": "Local",
+  "ExtensionName": "Page Annotator",
+  "Status": "Deleted",
+  "Type": "Deletion",
+  "Key": "temp_draft",
+  "Value": null,
+  "Sequence": 8
+ }
+]
+
+Query: SELECT StorageArea, ExtensionID, ExtensionName, InstallLocation, Key, Value FROM Artifact.Generic.Applications.Chrome.ExtensionStorage( Accessor="ntfs", ExtensionNameRegex="Relay", KeyRegex="^relay_") ORDER BY Key
+Output: [
+ {
+  "StorageArea": "Sync",
+  "ExtensionID": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "ExtensionName": "Dev Relay Helper",
+  "InstallLocation": 4,
+  "Key": "relay_hosts",
+  "Value": [
+   "https://relay.example.net",
+   "https://backup.example.net"
+  ]
+ }
+]
+

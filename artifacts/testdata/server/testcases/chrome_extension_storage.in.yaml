@@ -1,0 +1,48 @@
+Parameters:
+  RemappingTemplate: |
+    remappings:
+      - type: shadow
+        from:
+          accessor: data
+        on:
+          accessor: data
+
+      - type: mount
+        from:
+          accessor: zip
+          path_type: linux
+          prefix: |
+            {
+              "DelegateAccessor": "file",
+              "DelegatePath": %q,
+              "Path": "/"
+            }
+        on:
+          accessor: "ntfs"
+          prefix: "C:/Users/Admin/AppData/Local/Google/Chrome/User Data"
+          path_type: "windows"
+
+Queries:
+- LET X <= format(format=RemappingTemplate,
+       args=[srcDir + '/artifacts/testdata/files/ExtensionStorage.zip'])
+- LET _ <= remap(config=X, clear=TRUE)
+
+- SELECT OSPath, StorageArea, ExtensionID, ExtensionName, Version,
+         InstallLocation, Permissions, HostPermissions, Status, Type,
+         Key, Value, Sequence
+  FROM Artifact.Generic.Applications.Chrome.ExtensionStorage(Accessor="ntfs")
+  ORDER BY Key
+
+- SELECT StorageArea, ExtensionName, Status, Type, Key, Value, Sequence
+  FROM Artifact.Generic.Applications.Chrome.ExtensionStorage(
+    Accessor="ntfs",
+    ExtensionIDRegex="^aaaa",
+    IncludeHistorical=TRUE)
+  ORDER BY Sequence
+
+- SELECT StorageArea, ExtensionID, ExtensionName, InstallLocation, Key, Value
+  FROM Artifact.Generic.Applications.Chrome.ExtensionStorage(
+    Accessor="ntfs",
+    ExtensionNameRegex="Relay",
+    KeyRegex="^relay_")
+  ORDER BY Key
